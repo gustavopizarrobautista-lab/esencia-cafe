@@ -78,7 +78,7 @@ body.hasticket main{padding-bottom:calc(var(--tab-h) + env(safe-area-inset-botto
 
 /* Pestañas */
 .tabs{position:fixed;left:0;right:0;bottom:0;z-index:20;background:var(--bg);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom,0px)}
-.tabs .row{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+.tabs .row{display:grid;grid-template-columns:repeat(5,minmax(0,1fr))}
 .tab{position:relative;height:var(--tab-h);border:0;background:none;color:var(--muted);font-weight:600;font-size:.82rem;cursor:pointer;letter-spacing:.02em}
 .tab[aria-selected="true"]{color:var(--accent);box-shadow:inset 0 2px 0 var(--accent)}
 .badge{display:inline-block;min-width:18px;padding:0 5px;margin-left:5px;border-radius:999px;background:var(--bad);color:var(--bg);font-size:.7rem;line-height:18px;font-weight:700}
@@ -235,6 +235,7 @@ header.top{position:relative}
     <button type="button" class="tab" role="tab" data-act="tab" data-v="caja" id="t-caja">Caja</button>
     <button type="button" class="tab" role="tab" data-act="tab" data-v="inv" id="t-inv">Inventario<span class="badge" id="bd-inv" hidden></span></button>
     <button type="button" class="tab" role="tab" data-act="tab" data-v="kardex" id="t-kardex">Kardex</button>
+    <button type="button" class="tab" role="tab" data-act="tab" data-v="descargas" id="t-descargas">Descargas</button>
     <button type="button" class="tab" role="tab" data-act="tab" data-v="ajustes" id="t-ajustes">Ajustes</button>
   </div>
 </nav>
@@ -702,7 +703,7 @@ header.top{position:relative}
         (S.slow ? '<p class="muted" style="padding-top:8px">Está tardando más de lo normal. Revisa tu conexión; los datos aparecerán cuando se conecte.</p>' : '');
       return;
     }
-    m.innerHTML = S.tab === 'caja' ? viewCaja() : S.tab === 'inv' ? viewInv() : S.tab === 'kardex' ? viewKardex() : viewAjustes();
+    m.innerHTML = S.tab === 'caja' ? viewCaja() : S.tab === 'inv' ? viewInv() : S.tab === 'kardex' ? viewKardex() : S.tab === 'descargas' ? viewDescargas() : viewAjustes();
   }
 
   function renderTicket() {
@@ -724,7 +725,7 @@ header.top{position:relative}
   function renderChrome() {
     var fd = new Date().toLocaleDateString('es-PE', { weekday: 'long', day: 'numeric', month: 'long' });
     $('fecha').textContent = 'Esencia Café · ' + fd.charAt(0).toUpperCase() + fd.slice(1);
-    ['caja', 'inv', 'kardex', 'ajustes'].forEach(function (t) { $('t-' + t).setAttribute('aria-selected', String(S.tab === t)); });
+    ['caja', 'inv', 'kardex', 'descargas', 'ajustes'].forEach(function (t) { $('t-' + t).setAttribute('aria-selected', String(S.tab === t)); });
     var bajos = 0;
     if (S.gotCfg && S.gotDias) {
       var st = stock();
@@ -1063,6 +1064,117 @@ header.top{position:relative}
     });
   }
 
+  /* ---------- Descargas: varios CSV (se abren en Excel o Google Sheets) ---------- */
+  function csvCelda(v) {
+    v = v === undefined || v === null ? '' : String(v);
+    if (/^[=+@-]/.test(v) && !/^-?\d+([.,]\d+)?$/.test(v)) v = "'" + v;
+    return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+  }
+  function csvFecha(t) { var d = new Date(t); return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()); }
+  function csvDesde() {
+    var r = S.rango || 'todo';
+    if (r === 'hoy') return hoyStr();
+    if (r === '7') { var d = new Date(); d.setDate(d.getDate() - 6); return csvFecha(d.getTime()); }
+    return '';
+  }
+  function csvEventos(filtro) {
+    var desde = csvDesde(), out = [];
+    S.dias.forEach(function (d) {
+      d.eventos.forEach(function (e) { if (filtro(e) && (!desde || csvFecha(e.t) >= desde)) out.push(e); });
+    });
+    return out.sort(function (a, b) { return a.t - b.t; });
+  }
+  function csvVentas() {
+    var f = [['Fecha', 'Hora', 'Productos', 'Pago', 'Total (S/)', 'Estado']];
+    csvEventos(function (e) { return e.tipo === 'venta'; }).forEach(function (e) {
+      f.push([csvFecha(e.t), fmtH(e.t), (e.items || []).map(function (i) { return i.q + ' x ' + i.nombre; }).join('; '), PAGOS[e.pago] || e.pago, e.total, e.anulado ? 'Anulada' : 'Registrada']);
+    });
+    return f;
+  }
+  function csvMovs() {
+    var f = [['Fecha', 'Hora', 'Tipo', 'Insumo', 'Cantidad', 'Unidad', 'Nota']];
+    csvEventos(function (e) { return e.tipo === 'compra' || e.tipo === 'merma' || e.tipo === 'ajuste'; }).forEach(function (e) {
+      Object.keys(e.mov || {}).forEach(function (id) {
+        var ins = insById(id) || {}, nota = e.nota || '';
+        if (e.tipo === 'ajuste' && e.antes !== undefined) nota = (nota ? nota + ' · ' : '') + 'Conteo: antes ' + e.antes + ', ahora ' + e.cant;
+        f.push([csvFecha(e.t), fmtH(e.t), TIPOS[e.tipo], e.nombre || ins.nombre || id, e.mov[id], e.unidad || ins.unidad || '', nota]);
+      });
+    });
+    return f;
+  }
+  function csvCierres() {
+    var f = [['Fecha', 'Apertura', 'Cierre', 'Fondo (S/)', 'Ventas efectivo (S/)', 'N.º efectivo', 'Ventas Yape (S/)', 'N.º Yape', 'Total ventas (S/)', 'Esperado en caja (S/)', 'Contado (S/)', 'Diferencia (S/)', 'Nota']];
+    csvEventos(function (e) { return e.tipo === 'caja_cierra'; }).forEach(function (e) {
+      f.push([csvFecha(e.t), e.apT ? fmtH(e.apT) : '', fmtH(e.t), e.fondo, e.ventasEf, e.nEf, e.ventasYape, e.nYape, e.total, e.esperado, e.contado, e.dif, e.nota || '']);
+    });
+    return f;
+  }
+  function csvStock() {
+    var f = [['Insumo', 'Cantidad', 'Unidad', 'Mínimo', 'Estado']], st = stock();
+    insumos().forEach(function (i) {
+      var q = r3(st[i.id] || 0), s = estado(i, q);
+      f.push([i.nombre, q, i.unidad, i.min || 0, s === 'out' ? 'Agotado' : s === 'low' ? 'Bajo' : 'Ok']);
+    });
+    return f;
+  }
+  function csvTodo() {
+    var f = [['Fecha', 'Hora', 'Tipo', 'Detalle', 'Pago', 'Monto (S/)', 'Insumo', 'Cantidad', 'Unidad', 'Estado', 'Nota']];
+    csvEventos(function () { return true; }).forEach(function (e) {
+      var d = csvFecha(e.t), h = fmtH(e.t), tipo = TIPOS[e.tipo] || e.tipo;
+      if (e.tipo === 'venta') {
+        f.push([d, h, tipo, (e.items || []).map(function (i) { return i.q + ' x ' + i.nombre; }).join('; '), PAGOS[e.pago] || e.pago, e.total, '', '', '', e.anulado ? 'Anulada' : 'Registrada', '']);
+      } else if (e.tipo === 'caja_abre') {
+        f.push([d, h, tipo, 'Fondo inicial', '', e.fondo, '', '', '', '', e.nota || '']);
+      } else if (e.tipo === 'caja_cierra') {
+        f.push([d, h, tipo, 'Efectivo ' + e.ventasEf + '; Yape ' + e.ventasYape + '; Esperado ' + e.esperado + '; Contado ' + e.contado + '; Diferencia ' + e.dif, '', e.total, '', '', '', '', e.nota || '']);
+      } else {
+        Object.keys(e.mov || {}).forEach(function (id) {
+          var ins = insById(id) || {};
+          f.push([d, h, tipo, '', '', '', e.nombre || ins.nombre || id, e.mov[id], e.unidad || ins.unidad || '', '', e.nota || '']);
+        });
+      }
+    });
+    return f;
+  }
+  var CSVS = {
+    ventas: { nombre: 'Ventas', desc: 'Una fila por venta: productos, forma de pago y total.', fn: csvVentas, rango: true },
+    movs: { nombre: 'Movimientos de inventario', desc: 'Entradas, mermas y conteos por insumo.', fn: csvMovs, rango: true },
+    cierres: { nombre: 'Cierres de caja', desc: 'Una fila por turno: efectivo, Yape, esperado, contado y diferencia.', fn: csvCierres, rango: true },
+    stock: { nombre: 'Stock actual', desc: 'Cada insumo con su cantidad de hoy, su mínimo y su estado.', fn: csvStock, rango: false },
+    todo: { nombre: 'Todo junto', desc: 'Ventas, caja y movimientos en un solo archivo, con una columna Tipo.', fn: csvTodo, rango: true }
+  };
+  function descargarCsv(clave) {
+    var c = CSVS[clave];
+    if (!c || !S.dl) return;
+    var filas = c.fn();
+    if (filas.length < 2) { toast('No hay datos para ese archivo en el periodo elegido.'); return; }
+    var txt = '﻿' + filas.map(function (r) { return r.map(csvCelda).join(','); }).join('\r\n');
+    S.dl.save({ filename: 'kardex-' + clave + '-' + hoyStr() + '.csv', data: txt }).then(function () {
+      toast(c.nombre + ' guardado');
+    }, function (e) {
+      if (e && e.code === 'declined') return;
+      toast('No se pudo guardar el archivo.');
+    });
+  }
+  function viewDescargas() {
+    var h = '<div class="sec"><h2>Descargas</h2></div>' +
+      '<p class="muted" style="padding-top:6px">Elige qué archivo bajar. Se abren en Excel o Google Sheets.</p>';
+    if (!S.dl) return h + '<p class="muted" style="padding-top:8px">La descarga no está disponible en esta vista.</p>';
+    var r = S.rango || 'todo';
+    h += '<label class="f" for="d-rango">Periodo</label><select id="d-rango" class="in">' +
+      '<option value="hoy"' + (r === 'hoy' ? ' selected' : '') + '>Solo hoy</option>' +
+      '<option value="7"' + (r === '7' ? ' selected' : '') + '>Últimos 7 días</option>' +
+      '<option value="todo"' + (r === 'todo' ? ' selected' : '') + '>Todo lo guardado (45 días)</option></select>';
+    Object.keys(CSVS).forEach(function (k) {
+      var c = CSVS[k];
+      h += '<div class="box"><h3>' + esc(c.nombre) + '</h3><p class="muted">' + esc(c.desc) + (c.rango ? '' : ' No depende del periodo.') + '</p>' +
+        '<button type="button" class="btn ghost" data-act="csv" data-v="' + k + '" style="margin-top:10px">Descargar .csv</button></div>';
+    });
+    return h;
+  }
+
+
+
   /* Restaurar: acepta el respaldo de esta versión y el que descarga la página dentro de Claude. */
   var RE_FECHA = /^\d{4}-\d{2}-\d{2}$/;
   function normalizarRespaldo(obj) {
@@ -1152,6 +1264,7 @@ header.top{position:relative}
     else if (a === 'editwa') openSheet({ kind: 'wa', num: (S.cfg && S.cfg.whatsapp) || '' }, 'w-num');
     else if (a === 'restaurar') { var fr0 = $('f-restore'); if (fr0) fr0.click(); }
     else if (a === 'dorestore') confirmarRestaurar();
+    else if (a === 'csv') descargarCsv(v);
     else if (a === 'anular') anular(id);
     else if (a === 'ejok') { var c1 = cfgCopy(); c1.ejemplo = false; saveCfg(c1); renderAll(); }
     else if (a === 'respaldo') respaldo();
@@ -1206,7 +1319,8 @@ header.top{position:relative}
   });
   document.addEventListener('change', function (e) {
     var el = e.target;
-    if (el.id === 'f-restore') { leerRespaldo(el.files && el.files[0]); el.value = ''; }
+    if (el.id === 'd-rango') { S.rango = el.value; renderMain(); }
+    else if (el.id === 'f-restore') { leerRespaldo(el.files && el.files[0]); el.value = ''; }
     else if (el.id === 'k-ins') { S.kIns = el.value; renderMain(); }
     else if (el.id && el.id.indexOf('r-ins-') === 0) {
       var k = el.getAttribute('data-k');
@@ -1308,7 +1422,7 @@ header.top{position:relative}
       save: function (o) {
         return new Promise(function (resolve, reject) {
           try {
-            var blob = new Blob([o.data], { type: 'application/json' });
+            var blob = new Blob([o.data], { type: /\.csv$/.test(o.filename) ? 'text/csv;charset=utf-8' : 'application/json' });
             var url = URL.createObjectURL(blob);
             var a = document.createElement('a');
             a.href = url;
@@ -1369,7 +1483,7 @@ header.top{position:relative}
     db = d;
     subscribe();
   }, function () { S.err = 'nodb'; renderAll(); });
-  use('downloads').then(function (d) { S.dl = d; if (S.tab === 'ajustes') renderMain(); }, function () {});
+  use('downloads').then(function (d) { S.dl = d; if (S.tab === 'ajustes' || S.tab === 'descargas') renderMain(); }, function () {});
 
   var qrPago = false;
   function showQr(conVenta) {
