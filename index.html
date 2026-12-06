@@ -423,7 +423,7 @@ header.top{position:relative}
     if (lb && dias < 7) return '';
     return '<div class="box note"><strong>' + (lb ? 'Hace ' + dias + (dias === 1 ? ' día' : ' días') + ' que no descargas un respaldo.' : 'Todavía no descargaste ningún respaldo.') + '</strong> ' +
       'Tus datos viven solo en este aparato. Descarga una copia y guárdala en Drive o envíatela por correo.' +
-      '<br><button type="button" class="btn ghost sm" data-act="respaldo">Descargar respaldo</button></div>';
+      '<br><button type="button" class="btn ghost sm" data-act="respaldo">Descargar respaldo</button>' + (puedeCompartir() ? ' <button type="button" class="btn ghost sm" data-act="compartir">Compartir respaldo</button>' : '') + '</div>';
   }
   function exampleBanner() {
     var v = volatileBanner();
@@ -686,7 +686,7 @@ header.top{position:relative}
       var lb = lastBackup();
       h += '<p class="muted" style="padding-top:6px;font-size:.9rem">' + (lb ? 'Último respaldo: ' + fmtFull(lb) + ' a las ' + fmtH(lb) + '.' : 'Todavía no descargaste ningún respaldo.') + '</p>';
     }
-    h += S.dl ? '<div class="acts2" style="padding-top:12px"><button type="button" class="btn ghost" data-act="respaldo">Descargar respaldo</button>' +
+    h += S.dl ? '<div class="acts2" style="padding-top:12px">' + (puedeCompartir() ? '<button type="button" class="btn" data-act="compartir">Compartir respaldo (Drive, WhatsApp…)</button>' : '') + '<button type="button" class="btn ghost" data-act="respaldo">Descargar respaldo</button>' +
       (local ? '<button type="button" class="btn ghost" data-act="restaurar">Restaurar desde un respaldo</button><input id="f-restore" type="file" accept=".json,application/json" hidden>' : '') + '</div>'
       : '<p class="muted" style="padding-top:8px;font-size:.9rem">La descarga no está disponible en esta vista.</p>';
     return h;
@@ -1175,6 +1175,31 @@ header.top{position:relative}
 
 
 
+
+  /* Compartir el respaldo con el menú del celular (Drive, WhatsApp, correo…). */
+  function respaldoArchivo() {
+    var all = db && db.exportAll ? db.exportAll() : null;
+    if (!all) return null;
+    var txt = JSON.stringify({ app: 'kardex-esencia', version: 1, generado: new Date().toISOString(), docs: all }, null, 2);
+    try { return new File([txt], 'kardex-esencia-' + hoyStr() + '.json', { type: 'application/json' }); } catch (e) { return null; }
+  }
+  function puedeCompartir() {
+    if (!(db && db.standalone) || !navigator.share || !navigator.canShare) return false;
+    try { return navigator.canShare({ files: [new File(['{}'], 'x.json', { type: 'application/json' })] }); } catch (e) { return false; }
+  }
+  function compartirRespaldo() {
+    var f = respaldoArchivo();
+    if (!f) { toast('No se pudo preparar el respaldo.'); return; }
+    navigator.share({ files: [f], title: 'Respaldo Kardex Esencia' }).then(function () {
+      markBackup();
+      toast('Respaldo compartido');
+      renderMain();
+    }, function (e) {
+      if (e && e.name === 'AbortError') return;
+      toast('No se pudo compartir. Usa "Descargar respaldo".');
+    });
+  }
+
   /* Restaurar: acepta el respaldo de esta versión y el que descarga la página dentro de Claude. */
   var RE_FECHA = /^\d{4}-\d{2}-\d{2}$/;
   function normalizarRespaldo(obj) {
@@ -1264,6 +1289,7 @@ header.top{position:relative}
     else if (a === 'editwa') openSheet({ kind: 'wa', num: (S.cfg && S.cfg.whatsapp) || '' }, 'w-num');
     else if (a === 'restaurar') { var fr0 = $('f-restore'); if (fr0) fr0.click(); }
     else if (a === 'dorestore') confirmarRestaurar();
+    else if (a === 'compartir') compartirRespaldo();
     else if (a === 'csv') descargarCsv(v);
     else if (a === 'anular') anular(id);
     else if (a === 'ejok') { var c1 = cfgCopy(); c1.ejemplo = false; saveCfg(c1); renderAll(); }
